@@ -45,22 +45,35 @@ async function flush() {
   status();
 }
 
-async function faceNow() {
-  if (!ready) throw new Error('Camera अभी तैयार नहीं है।');
-  const all = await faceapi.detectAllFaces($('cam'), new faceapi.TinyFaceDetectorOptions()).withFaceLandmarks().withFaceDescriptors();
-  if (all.length !== 1) throw new Error(all.length ? 'Camera में एक ही व्यक्ति रहे।' : 'चेहरा नहीं दिखा। सामने देखें।');
-  const v = $('cam'), b = all[0].detection.box;
+function grabBg() {
   const c = document.createElement('canvas'); c.width = BG_W; c.height = BG_H;
-  const x = c.getContext('2d'); x.drawImage(v, 0, 0, BG_W, BG_H);
+  const x = c.getContext('2d'); x.drawImage($('cam'), 0, 0, BG_W, BG_H);
   const px = x.getImageData(0, 0, BG_W, BG_H).data, gray = [];
   for (let i = 0; i < px.length; i += 4) gray.push(0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]);
-  return { face: Array.from(all[0].descriptor), bg: edges(gray),
+  return edges(gray);
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const views = () => load('bgRefs', load('bgRef', null) ? [load('bgRef', null)] : []);
+const getLoc = () => new Promise(done => navigator.geolocation.getCurrentPosition(
+  p => done({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
+  () => done(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }));
+async function faceNow() {
+  if (!ready) throw new Error('Camera अभी तैयार नहीं है।');
+  const opt = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 });
+  let all = [];
+  for (let i = 0; i < 8 && all.length !== 1; i++) {
+    all = await faceapi.detectAllFaces($('cam'), opt).withFaceLandmarks().withFaceDescriptors();
+    if (all.length !== 1) await wait(250);
+  }
+  if (all.length !== 1) throw new Error(all.length ? 'Camera में एक ही व्यक्ति रहे।' : 'चेहरा नहीं मिला। चेहरा गोल घेरे में रखें और रोशनी सामने से लें।');
+  const v = $('cam'), b = all[0].detection.box;
+  return { face: Array.from(all[0].descriptor), bg: grabBg(),
     box: { x: b.x / v.videoWidth, y: b.y / v.videoHeight, w: b.width / v.videoWidth, h: b.height / v.videoHeight } };
 }
 async function checkWall(shot) {
-  const ref = load('bgRef', null);
-  if (!ref) throw new Error('पहले Admin से इस phone का Background save कराएँ।');
-  if (bgScore(ref, shot.bg, shot.box) >= BG_MIN) return;
+  const refs = views();
+  if (!refs.length) throw new Error('पहले Admin से इस phone का Background save कराएँ।');
+  if (refs.some(ref => bgScore(ref, shot.bg, shot.box) >= BG_MIN)) return;
   const p = prompt('Office की दीवार नहीं मिली। Admin PIN से अनुमति दें, या Cancel करें');
   if (!p) throw new Error('तय जगह पर खड़े होकर दोबारा कोशिश करें।');
   const r = await api({ action: 'checkPin', pin: p });
@@ -84,6 +97,8 @@ const scan = type => run(async () => {
   const name = match(shot.face);
   if (!name) throw new Error('पहचान नहीं हुई। दोबारा कोशिश करें या Admin से मिलें।');
   await checkWall(shot);
+  say(`${name}: location ले रहे हैं…`);
+  const loc = await getLoc();
   const time = new Date().toTimeString().slice(0, 5);
   if (type === 'OUT' && time < config.settings.OutTime) {
     const p = prompt(`${name}: छुट्टी से पहले जाने के लिए Admin PIN`);
@@ -91,7 +106,7 @@ const scan = type => run(async () => {
     if (!r.ok) throw new Error(r.error);
   }
   if (!confirm(`${name}, ${type === 'IN' ? 'In' : 'Out'} ${time} दर्ज करें?`)) return say('रद्द किया।');
-  save('queue', [...load('queue', []), { id: uid(), name, type, ts: Date.now(), offline: !navigator.onLine }]);
+  save('queue', [...load('queue', []), { id: uid(), name, type, ts: Date.now(), loc, offline: !navigator.onLine }]);
   say(`${name}: ${time} दर्ज हो गया ✓`);
   flush();
 });
@@ -128,24 +143,33 @@ $('outBtn').onclick = () => scan('OUT');
 $('adminBtn').onclick = () => run(async () => {
   pin = prompt('Admin PIN') || '';
   await admin({ action: 'checkPin' });
-  $('admin').hidden = false; await showDevices(); say('Admin खुला है।');
+  $('admin').hidden = false; document.body.classList.add('adm'); scrollTo(0, 0); await showDevices(); say('Admin खुला है।');
 });
-$('closeBtn').onclick = () => { pin = ''; $('admin').hidden = true; say('तैयार'); };
+$('closeBtn').onclick = () => { pin = ''; $('admin').hidden = true; document.body.classList.remove('adm'); say('तैयार'); };
 $('enrollBtn').onclick = () => run(async () => {
   if (!$('name').value.trim() || !$('consent').checked) throw new Error('नाम लिखें और सहमति पर tick करें।');
-  await admin({ action: 'enroll', name: $('name').value, consent: true, face: (await faceNow()).face });
+  const shots = [];
+  for (let i = 1; i <= 3; i++) { say(`Sample ${i}/3: सामने देखें`); await wait(900); shots.push((await faceNow()).face); }
+  const face = shots[0].map((_, i) => (shots[0][i] + shots[1][i] + shots[2][i]) / 3);
+  await admin({ action: 'enroll', name: $('name').value, consent: true, face });
   await refresh(); say('Staff save हो गया ✓'); $('name').value = ''; $('consent').checked = false;
 });
 // background खाली (बिना किसी व्यक्ति के) save होता है
 $('bgBtn').onclick = () => run(async () => {
   for (let i = 5; i > 0; i--) { say(`Camera के सामने से हट जाएँ… ${i}`); await new Promise(r => setTimeout(r, 1000)); }
-  const v = $('cam'), c = document.createElement('canvas'); c.width = BG_W; c.height = BG_H;
-  const x = c.getContext('2d'); x.drawImage(v, 0, 0, BG_W, BG_H);
-  const px = x.getImageData(0, 0, BG_W, BG_H).data, gray = [];
-  for (let i = 0; i < px.length; i += 4) gray.push(0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]);
-  const ref = edges(gray);
+  if (views().length >= 5) throw new Error('5 angle save हो चुके हैं। पहले सब हटाएँ।');
+  const ref = grabBg();
   if (!ready || bgScore(ref, ref) < BG_MIN) throw new Error('Background बहुत सादा या अंधेरा है। रोशनी और जगह देखें।');
-  save('bgRef', ref); say('इस phone का Background save हो गया ✓');
+  save('bgRefs', [...views(), ref]); say(`Angle ${views().length}/5 save हो गया ✓`);
+});
+$('bgClear').onclick = () => run(async () => {
+  localStorage.removeItem('bgRefs'); localStorage.removeItem('bgRef'); say('सब angle हट गए। नए save करें।');
+});
+$('officeBtn').onclick = () => run(async () => {
+  say('Office की location ले रहे हैं…');
+  const loc = await getLoc();
+  if (!loc) throw new Error('Location नहीं मिली। Phone का GPS चालू करें।');
+  await admin({ action: 'setOffice', ...loc }); say(`Office location save हुई (±${Math.round(loc.acc)} m) ✓`);
 });
 $('leaveBtn').onclick = () => run(async () => {
   await admin({ action: 'leave', name: $('leaveName').value }); await refresh(); say('Leave लग गई।');
