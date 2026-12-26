@@ -37,4 +37,18 @@ function bgScore(ref, now, box) {
   }
   return best;
 }
-if (typeof module !== 'undefined') module.exports = { edges, bgScore, BG_MIN };
+// back और front camera का zoom अलग होता है, इसलिए कई zoom पर मिलाते हैं
+const ZOOMS = [1, 0.93, 1.07, 0.87, 1.15, 0.81, 1.23, 1.31, 1.4];
+function zoomed(g, z) {
+  const out = new Array(BG_W * BG_H);
+  for (let y = 0; y < BG_H; y++) for (let x = 0; x < BG_W; x++) {
+    const sx = (x - BG_W / 2) / z + BG_W / 2, sy = (y - BG_H / 2) / z + BG_H / 2;
+    const x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx - x0, fy = sy - y0;
+    if (x0 < 0 || y0 < 0 || x0 >= BG_W - 1 || y0 >= BG_H - 1) { out[y * BG_W + x] = 128; continue; }
+    const i = y0 * BG_W + x0;
+    out[y * BG_W + x] = (g[i] * (1 - fx) + g[i + 1] * fx) * (1 - fy) + (g[i + BG_W] * (1 - fx) + g[i + BG_W + 1] * fx) * fy;
+  }
+  return out;
+}
+const variants = gray => ZOOMS.map(z => edges(zoomed(gray, z)));
+if (typeof module !== 'undefined') module.exports = { edges, bgScore, variants, BG_MIN };

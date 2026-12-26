@@ -13,6 +13,10 @@ footer{text-align:center;font-size:13px;padding:14px;color:var(--g)}
 .adm header,.adm footer{display:none}.adm #view{position:sticky;top:0;z-index:2;background:var(--bg);padding-bottom:4px}
 .adm .frame{height:34vh}
 #admin{background:var(--card);border-radius:14px;padding:4px 12px 14px}
+#pop{position:fixed;inset:0;z-index:9;background:#c62828;color:#fff;display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto}
+#pop[hidden]{display:none}#pop>div{max-width:460px;width:100%;text-align:center;margin:auto}
+#pop h2{font-size:34px;line-height:1.3;margin:0}#pop p{font-size:23px}
+.back video{transform:none}.back .frame i{display:none}
 button.line{background:var(--card);color:var(--g)}
 header b{font-size:28px;font-variant-numeric:tabular-nums}
 main{max-width:520px;margin:auto;padding:12px}
@@ -43,6 +47,8 @@ button{background:var(--g);color:#fff}button.out{background:var(--amber);border-
   <button id="closeBtn">Admin बंद करें</button>
 </section>
 </main>
+<div id="pop" role="alertdialog" aria-labelledby="popTitle" hidden><div><h2 id="popTitle"></h2><p id="popText"></p>
+<input id="popReason" placeholder="जाने का कारण लिखें" maxlength="200"><button id="popOk">ठीक है</button><button id="popNo" class="line">रद्द करें</button></div></div>
 <footer>Concept &amp; Design by Shaurya Mantri</footer>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>

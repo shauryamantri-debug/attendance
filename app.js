@@ -50,14 +50,44 @@ function grabBg() {
   const x = c.getContext('2d'); x.drawImage($('cam'), 0, 0, BG_W, BG_H);
   const px = x.getImageData(0, 0, BG_W, BG_H).data, gray = [];
   for (let i = 0; i < px.length; i += 4) gray.push(0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]);
-  return edges(gray);
+  return gray.map(Math.round);
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const views = () => load('bgRefs', load('bgRef', null) ? [load('bgRef', null)] : []);
+const views = () => load('bgShots', []);
+let refCache = null, backMode = false;
+const refs = () => refCache ||= views().flatMap(variants);
+async function openCamera(facingMode) {
+  $('cam').srcObject?.getTracks().forEach(t => t.stop());
+  $('cam').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode, width: { ideal: 640 }, height: { ideal: 480 } } });
+}
+async function setBack(on) {
+  await openCamera(on ? { exact: 'environment' } : 'user');
+  backMode = on; document.body.classList.toggle('back', on);
+  $('bgBtn').textContent = on ? '📸 Photo लें' : 'यह angle save करें (5 तक)';
+}
+const mins = t => { const p = t.split(':'); return +p[0] * 60 + +p[1]; };
+// बड़ा message। askReason हो तो कारण लिखना ज़रूरी; Cancel पर null
+function popup(title, text, askReason) {
+  return new Promise(done => {
+    $('popTitle').textContent = title; $('popText').textContent = text;
+    $('popReason').value = ''; $('popReason').hidden = $('popNo').hidden = !askReason;
+    $('pop').hidden = false;
+    let timer;
+    const close = v => { clearTimeout(timer); $('pop').hidden = true; done(v); };
+    $('popOk').onclick = () => {
+      const v = $('popReason').value.trim();
+      if (askReason && !v) return $('popReason').focus();
+      close(v);
+    };
+    $('popNo').onclick = () => close(null);
+    timer = setTimeout(() => close(null), askReason ? 90000 : 15000);
+  });
+}
 const getLoc = () => new Promise(done => navigator.geolocation.getCurrentPosition(
   p => done({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
   () => done(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }));
 async function faceNow() {
+  if (backMode) throw new Error('पहले Photo लें या Admin बंद करें।');
   if (!ready) throw new Error('Camera अभी तैयार नहीं है।');
   const opt = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 });
   let all = [];
@@ -67,13 +97,12 @@ async function faceNow() {
   }
   if (all.length !== 1) throw new Error(all.length ? 'Camera में एक ही व्यक्ति रहे।' : 'चेहरा नहीं मिला। चेहरा गोल घेरे में रखें और रोशनी सामने से लें।');
   const v = $('cam'), b = all[0].detection.box;
-  return { face: Array.from(all[0].descriptor), bg: grabBg(),
+  return { face: Array.from(all[0].descriptor), bg: edges(grabBg()),
     box: { x: b.x / v.videoWidth, y: b.y / v.videoHeight, w: b.width / v.videoWidth, h: b.height / v.videoHeight } };
 }
 async function checkWall(shot) {
-  const refs = views();
-  if (!refs.length) throw new Error('पहले Admin से इस phone का Background save कराएँ।');
-  if (refs.some(ref => bgScore(ref, shot.bg, shot.box) >= BG_MIN)) return;
+  if (!views().length) throw new Error('पहले Admin से इस phone का Background save कराएँ।');
+  if (refs().some(ref => bgScore(ref, shot.bg, shot.box) >= BG_MIN)) return;
   const p = prompt('Office की दीवार नहीं मिली। Admin PIN से अनुमति दें, या Cancel करें');
   if (!p) throw new Error('तय जगह पर खड़े होकर दोबारा कोशिश करें।');
   const r = await api({ action: 'checkPin', pin: p });
@@ -100,15 +129,19 @@ const scan = type => run(async () => {
   say(`${name}: location ले रहे हैं…`);
   const loc = await getLoc();
   const time = new Date().toTimeString().slice(0, 5);
-  if (type === 'OUT' && time < config.settings.OutTime) {
-    const p = prompt(`${name}: छुट्टी से पहले जाने के लिए Admin PIN`);
-    const r = await api({ action: 'checkPin', pin: p });
-    if (!r.ok) throw new Error(r.error);
-  }
-  if (!confirm(`${name}, ${type === 'IN' ? 'In' : 'Out'} ${time} दर्ज करें?`)) return say('रद्द किया।');
-  save('queue', [...load('queue', []), { id: uid(), name, type, ts: Date.now(), loc, offline: !navigator.onLine }]);
+  const set = config.settings;
+  let reason = '';
+  if (type === 'OUT' && set.OutTime && mins(time) < mins(set.OutTime)) {
+    reason = await popup('⚠️ अभी छुट्टी का समय नहीं हुआ',
+      `${name}, छुट्टी ${set.OutTime} बजे है और अभी ${time} बजे हैं। आप क्यों जा रहे हैं? कारण लिखें और office में सूचना देकर जाएँ।`, true);
+    if (reason === null) return say('रद्द किया।');
+  } else if (!confirm(`${name}, ${type === 'IN' ? 'In' : 'Out'} ${time} दर्ज करें?`)) return say('रद्द किया।');
+  save('queue', [...load('queue', []), { id: uid(), name, type, ts: Date.now(), loc, reason, offline: !navigator.onLine }]);
   say(`${name}: ${time} दर्ज हो गया ✓`);
   flush();
+  if (type === 'IN' && set.InTime && mins(time) > mins(set.InTime) + +(set.GraceMin || 0))
+    await popup('⚠️ आप देर से आए हैं',
+      `${name}, आपकी attendance save हो गई है, पर आप ${mins(time) - mins(set.InTime)} minute late हैं (आने का समय ${set.InTime})। कृपया समय पर आएँ।`);
 });
 
 async function admin(body) {
@@ -145,7 +178,7 @@ $('adminBtn').onclick = () => run(async () => {
   await admin({ action: 'checkPin' });
   $('admin').hidden = false; document.body.classList.add('adm'); scrollTo(0, 0); await showDevices(); say('Admin खुला है।');
 });
-$('closeBtn').onclick = () => { pin = ''; $('admin').hidden = true; document.body.classList.remove('adm'); say('तैयार'); };
+$('closeBtn').onclick = async () => { if (backMode) await setBack(false); pin = ''; $('admin').hidden = true; document.body.classList.remove('adm'); say('तैयार'); };
 $('enrollBtn').onclick = () => run(async () => {
   if (!$('name').value.trim() || !$('consent').checked) throw new Error('नाम लिखें और सहमति पर tick करें।');
   const shots = [];
@@ -156,14 +189,19 @@ $('enrollBtn').onclick = () => run(async () => {
 });
 // background खाली (बिना किसी व्यक्ति के) save होता है
 $('bgBtn').onclick = () => run(async () => {
-  for (let i = 5; i > 0; i--) { say(`Camera के सामने से हट जाएँ… ${i}`); await new Promise(r => setTimeout(r, 1000)); }
   if (views().length >= 5) throw new Error('5 angle save हो चुके हैं। पहले सब हटाएँ।');
-  const ref = grabBg();
-  if (!ready || bgScore(ref, ref) < BG_MIN) throw new Error('Background बहुत सादा या अंधेरा है। रोशनी और जगह देखें।');
-  save('bgRefs', [...views(), ref]); say(`Angle ${views().length}/5 save हो गया ✓`);
+  if (!ready) throw new Error('Camera अभी तैयार नहीं है।');
+  if (!backMode) {
+    try { await setBack(true); } catch { await setBack(false); throw new Error('Back camera नहीं खुला।'); }
+    return say('Back camera को दीवार की तरफ़ करें, फिर "Photo लें" दबाएँ।');
+  }
+  const gray = grabBg(), e = edges(gray);
+  if (bgScore(e, e) < BG_MIN) throw new Error('दीवार बहुत सादी या अंधेरी है। दोबारा रखें।');
+  save('bgShots', [...views(), gray]); refCache = null;
+  await setBack(false); say(`Angle ${views().length}/5 save हो गया ✓`);
 });
 $('bgClear').onclick = () => run(async () => {
-  localStorage.removeItem('bgRefs'); localStorage.removeItem('bgRef'); say('सब angle हट गए। नए save करें।');
+  ['bgShots', 'bgRefs', 'bgRef'].forEach(k => localStorage.removeItem(k)); refCache = null; say('सब angle हट गए। नए save करें।');
 });
 $('officeBtn').onclick = () => run(async () => {
   say('Office की location ले रहे हैं…');
@@ -184,7 +222,7 @@ $('leaveBtn').onclick = () => run(async () => {
   await refresh(); flush();
   try {
     await Promise.all(['tinyFaceDetector', 'faceLandmark68Net', 'faceRecognitionNet'].map(n => faceapi.nets[n].loadFromUri(MODELS)));
-    $('cam').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+    await openCamera('user');
     ready = true;
     if (config) say('तैयार। In या Out दबाएँ।');
   } catch (e) { say('Camera या face model नहीं खुला: ' + e.message); }
