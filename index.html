@@ -1,0 +1,40 @@
+<!doctype html><html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>हाज़िरी</title><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#14463a">
+<style>
+:root{--g:#14463a;--bg:#eef3f0;--fg:#10201b;--card:#fff;--amber:#e9a100}
+*{box-sizing:border-box;font:600 18px/1.4 "Noto Sans Devanagari",system-ui,sans-serif}
+body{margin:0;background:var(--bg);color:var(--fg)}
+header{background:var(--g);color:#fff;padding:14px 16px;display:flex;justify-content:space-between}
+header b{font-size:40px;font-variant-numeric:tabular-nums}
+main{max-width:520px;margin:auto;padding:12px}
+video{width:100%;aspect-ratio:3/4;object-fit:cover;background:#000;transform:scaleX(-1);border-radius:12px}
+button,input,select{width:100%;padding:12px;margin-top:8px;border:2px solid var(--g);border-radius:8px;background:var(--card);color:var(--fg)}
+button{background:var(--g);color:#fff}button.out{background:var(--amber);border-color:var(--amber);color:#000}
+.row{display:flex;gap:8px}.row button{padding:22px 8px;font-size:26px}
+#msg{min-height:56px;margin:10px 0;text-align:center}
+.dev{background:var(--card);padding:10px;margin-top:10px;border-radius:8px}
+[hidden]{display:none}
+</style></head><body>
+<header><b id="clock">--:--</b><span id="net"></span></header>
+<main>
+<video id="cam" autoplay muted playsinline></video>
+<div id="msg" role="status">शुरू हो रहा है…</div>
+<div class="row" id="scanBtns"><button id="inBtn">आए (In)</button><button id="outBtn" class="out">गए (Out)</button></div>
+<button id="adminBtn">Admin</button>
+<section id="admin" hidden>
+  <h3>Office की दीवार</h3><button id="bgBtn">Background save करें</button>
+  <h3>नया staff जोड़ें</h3>
+  <input id="name" placeholder="Staff का नाम">
+  <label><input type="checkbox" id="consent" style="width:auto"> लिखित सहमति ले ली है</label>
+  <button id="enrollBtn">Face save करें</button>
+  <h3>आज की छुट्टी</h3><select id="leaveName"></select><button id="leaveBtn">Leave लगाएँ</button>
+  <h3>Kiosk phones</h3><div id="devs"></div>
+  <button id="closeBtn">Admin बंद करें</button>
+</section>
+</main>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
+<script src="bg.js"></script>
+<script src="app.js"></script>
+</body></html>
