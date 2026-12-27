@@ -17,7 +17,7 @@ const usable = () => config && (config.role === 'ADMIN' || (Date.now() - config.
 async function refresh() {
   try {
     const r = await api({ action: 'config' });
-    if (r.ok) { config = { ...r, at: Date.now() }; save('config', config); }
+    if (r.ok) { if (String(r.walls) !== String(config?.walls)) refCache = null; config = { ...r, at: Date.now() }; save('config', config); }
     else if (r.blocked) {
       config = null; localStorage.removeItem('config'); // face data हटाओ
       if (!load('registered', false)) {
@@ -29,6 +29,7 @@ async function refresh() {
   } catch { /* offline: पुराना config चलेगा */ }
   const list = (config?.staff || []).map(s => new Option(s.name));
   $('leaveName').replaceChildren(...list);
+  $('adminBtn').hidden = !!config && config.role !== 'ADMIN';
   status();
 }
 function status() {
@@ -53,7 +54,7 @@ function grabBg() {
   return gray.map(Math.round);
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const views = () => load('bgShots', []);
+const views = () => (config?.walls || []).map(w => Array.from(atob(w), c => c.charCodeAt(0)));
 let refCache = null, backMode = false;
 const refs = () => refCache ||= views().flatMap(variants);
 async function openCamera(facingMode) {
@@ -66,26 +67,39 @@ async function setBack(on) {
   $('bgBtn').textContent = on ? '📸 Photo लें' : 'यह angle save करें (5 तक)';
 }
 const mins = t => { const p = t.split(':'); return +p[0] * 60 + +p[1]; };
-// बड़ा message। askReason हो तो कारण लिखना ज़रूरी; Cancel पर null
-function popup(title, text, askReason) {
+// बड़ा message और बड़े बटन। समय पूरा होने पर null
+function choose(title, text, buttons, seconds = 60) {
   return new Promise(done => {
     $('popTitle').textContent = title; $('popText').textContent = text;
-    $('popReason').value = ''; $('popReason').hidden = $('popNo').hidden = !askReason;
-    $('pop').hidden = false;
     let timer;
     const close = v => { clearTimeout(timer); $('pop').hidden = true; done(v); };
-    $('popOk').onclick = () => {
-      const v = $('popReason').value.trim();
-      if (askReason && !v) return $('popReason').focus();
-      close(v);
-    };
-    $('popNo').onclick = () => close(null);
-    timer = setTimeout(() => close(null), askReason ? 90000 : 15000);
+    $('popBtns').replaceChildren(...buttons.map(t => {
+      const b = document.createElement('button'); b.textContent = t; b.onclick = () => close(t); return b;
+    }));
+    $('pop').hidden = false;
+    timer = setTimeout(() => close(null), seconds * 1000);
   });
+}
+function metres(a, set) {
+  const k = Math.PI / 180;
+  const h = Math.sin((a.lat - set.OfficeLat) * k / 2) ** 2 + Math.cos(a.lat * k) * Math.cos(set.OfficeLat * k) * Math.sin((a.lng - set.OfficeLng) * k / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(h));
+}
+// आज की entry: Sheet से, और offline हो तो इसी phone के record से
+async function todayRecord(name) {
+  const day = new Date().toDateString(), local = load('seen', {});
+  const mine = local.day === day ? local[name] || {} : {};
+  try { const r = await api({ action: 'today', name }); if (r.ok) return { in: r.in || mine.in, out: r.out || mine.out }; } catch {}
+  return mine;
+}
+function remember(name, type, time) {
+  const day = new Date().toDateString(); let s = load('seen', {});
+  if (s.day !== day) s = { day };
+  s[name] = { ...s[name], [type === 'IN' ? 'in' : 'out']: time }; save('seen', s);
 }
 const getLoc = () => new Promise(done => navigator.geolocation.getCurrentPosition(
   p => done({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
-  () => done(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }));
+  () => done(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }));
 async function faceNow() {
   if (backMode) throw new Error('पहले Photo लें या Admin बंद करें।');
   if (!ready) throw new Error('Camera अभी तैयार नहीं है।');
@@ -103,6 +117,7 @@ async function faceNow() {
 async function checkWall(shot) {
   if (!views().length) throw new Error('पहले Admin से इस phone का Background save कराएँ।');
   if (refs().some(ref => bgScore(ref, shot.bg, shot.box) >= BG_MIN)) return;
+  if (config.role !== 'ADMIN') throw new Error('Office की दीवार नहीं मिली। तय जगह पर खड़े होकर दोबारा scan करें।');
   const p = prompt('Office की दीवार नहीं मिली। Admin PIN से अनुमति दें, या Cancel करें');
   if (!p) throw new Error('तय जगह पर खड़े होकर दोबारा कोशिश करें।');
   const r = await api({ action: 'checkPin', pin: p });
@@ -119,60 +134,97 @@ async function run(fn) {
   try { await fn(); } catch (e) { say(e.message); }
   busy = false;
 }
-const scan = type => run(async () => {
+const scan = () => run(async () => {
   if (!usable()) { await refresh(); if (!usable()) throw new Error('Permission check के लिए internet चालू करें।'); }
   say('पहचान रहे हैं…');
   const shot = await faceNow();
   const name = match(shot.face);
-  if (!name) throw new Error('पहचान नहीं हुई। दोबारा कोशिश करें या Admin से मिलें।');
+  if (!name) throw new Error('पहचान नहीं हुई। दोबारा कोशिश करें।');
   await checkWall(shot);
-  say(`${name}: location ले रहे हैं…`);
+  // time उसी पल का जब scan हुआ
+  const ts = Date.now(), time = new Date(ts).toTimeString().slice(0, 5), set = config.settings;
+  say(`${name}: जाँच रहे हैं…`);
   const loc = await getLoc();
-  const time = new Date().toTimeString().slice(0, 5);
-  const set = config.settings;
-  let reason = '';
+  if (config.role !== 'ADMIN' && set.OfficeLat && (!loc || metres(loc, set) - loc.acc > +(set.RadiusM || 150)))
+    throw new Error(loc ? 'आप office से बाहर हैं, attendance नहीं लगेगी।' : 'Location नहीं मिली। GPS चालू करके दोबारा scan करें।');
+  const rec = await todayRecord(name);
+  let type = 'IN', reason = '';
+  if (!rec.in) {
+    if (rec.out || new Date(ts).getHours() >= 12) {
+      const a = await choose(name, `अभी ${time} बजे हैं और आज की In entry नहीं है। आप आ रहे हैं या जा रहे हैं?`, ['आ रहा हूँ', 'जा रहा हूँ', 'रद्द करें']);
+      if (a !== 'आ रहा हूँ' && a !== 'जा रहा हूँ') return say('कुछ save नहीं हुआ।');
+      if (a === 'जा रहा हूँ') type = 'OUT';
+    }
+  } else {
+    const a = await choose(name, `आपका In ${rec.in} पर save है${rec.out ? `, Out ${rec.out} पर` : ''}। क्या आप अभी जा रहे हैं?`, ['हाँ, जा रहा हूँ', 'नहीं, गलती से scan हुआ']);
+    if (a !== 'हाँ, जा रहा हूँ') return say('कुछ नहीं बदला।');
+    type = 'OUT';
+  }
   if (type === 'OUT' && set.OutTime && mins(time) < mins(set.OutTime)) {
-    reason = await popup('⚠️ अभी छुट्टी का समय नहीं हुआ',
-      `${name}, छुट्टी ${set.OutTime} बजे है और अभी ${time} बजे हैं। आप क्यों जा रहे हैं? कारण लिखें और office में सूचना देकर जाएँ।`, true);
-    if (reason === null) return say('रद्द किया।');
-  } else if (!confirm(`${name}, ${type === 'IN' ? 'In' : 'Out'} ${time} दर्ज करें?`)) return say('रद्द किया।');
-  save('queue', [...load('queue', []), { id: uid(), name, type, ts: Date.now(), loc, reason, offline: !navigator.onLine }]);
-  say(`${name}: ${time} दर्ज हो गया ✓`);
+    reason = await choose('⚠️ अभी छुट्टी का समय नहीं हुआ', `${name}, छुट्टी ${set.OutTime} बजे है। कारण चुनें और office में सूचना देकर जाएँ।`,
+      ['तबीयत खराब', 'घर का काम', 'School का काम', 'अन्य कारण', 'रद्द करें'], 90);
+    if (!reason || reason === 'रद्द करें') return say('कुछ save नहीं हुआ।');
+  }
+  save('queue', [...load('queue', []), { id: uid(), name, type, ts, loc, reason, offline: !navigator.onLine }]);
+  remember(name, type, time);
+  say(`${name}: ${type} ${time} ✓`);
   flush();
-  if (type === 'IN' && set.InTime && mins(time) > mins(set.InTime) + +(set.GraceMin || 0))
-    await popup('⚠️ आप देर से आए हैं',
-      `${name}, आपकी attendance save हो गई है, पर आप ${mins(time) - mins(set.InTime)} minute late हैं (आने का समय ${set.InTime})। कृपया समय पर आएँ।`);
+  const late = type === 'IN' && set.InTime ? mins(time) - mins(set.InTime) : 0;
+  if (late > +(set.GraceMin || 0))
+    await choose('⚠️ आप देर से आए हैं', `${name}, In ${time} save हो गया है, पर आप ${late} minute late हैं। कृपया समय पर आएँ।`, ['ठीक है'], 15);
+  else await choose(`✓ ${type} ${time}`, `${name}, आपकी attendance save हो गई।`, ['ठीक है'], 4);
 });
-
 async function admin(body) {
   const r = await api({ pin, ...body });
   if (!r.ok) throw new Error(r.error);
   return r;
 }
+const dayNow = () => new Date().toLocaleDateString('en-CA');
+function el(tag, text) { const e = document.createElement(tag); e.textContent = text; return e; }
+function button(text, fn) { const b = el('button', text); b.onclick = () => run(fn); return b; }
+// Office Staff list: हर staff, उसका phone, Activate / Deactivate
 async function showDevices() {
   const r = await admin({ action: 'devices' });
-  $('devs').replaceChildren(...r.devices.map(([id, name, owner, role, active, until]) => {
-    const box = document.createElement('div'); box.className = 'dev';
-    const title = document.createElement('div');
-    title.textContent = `${name}${id === deviceId ? ' (यही phone)' : ''}: ${active === 'YES' ? 'Active' : 'बंद'}`;
-    const who = document.createElement('select');
-    who.append(new Option('किसका phone?', ''), ...r.staff.map(s => new Option(s))); who.value = owner;
-    const kind = document.createElement('select');
-    kind.append(new Option('Delegated', 'DELEGATE'), new Option('Admin', 'ADMIN')); kind.value = role;
-    const date = document.createElement('input'); date.type = 'date'; date.value = until;
-    const btn = document.createElement('button'); btn.textContent = active === 'YES' ? 'Deactivate' : 'Activate';
-    const keep = document.createElement('button'); keep.textContent = 'बदलाव save करें';
-    const set = on => run(async () => {
-      await admin({ action: 'setDevice', target: id, owner: who.value, role: kind.value, validUntil: date.value, active: on });
-      await showDevices(); await refresh(); say('Save हो गया।');
+  const phones = r.devices.filter(d => d[3] !== 'ADMIN');
+  const free = phones.filter(d => !d[2]);
+  const set = async (d, owner, active, validUntil) => {
+    await admin({ action: 'setDevice', target: d[0], owner, active, validUntil });
+    await showDevices(); say('Save हो गया ✓');
+  };
+  $('devs').replaceChildren(...r.staff.filter(String).map(name => {
+    const box = el('div', ''); box.className = 'dev';
+    const mine = phones.filter(d => d[2] === name);
+    if (!mine.length) {
+      box.append(el('div', `${name}: 📵 Phone जुड़ा नहीं`));
+      if (free.length) {
+        const pick = el('select', ''); pick.append(...free.map(d => new Option(d[1], d[0])));
+        box.append(pick, button('Phone जोड़ें', () => set(free.find(d => d[0] === pick.value), name, false, '')));
+      }
+    }
+    mine.forEach(d => {
+      const on = d[4] === 'YES' && (!d[5] || d[5] >= dayNow());
+      box.append(el('div', `${name} (${d[1]}): ${on ? '🟢 Active' + (d[5] ? ' · ' + d[5] + ' तक' : '') : '⚪ बंद'}`));
+      box.append(on ? button('Deactivate', () => set(d, name, false, '')) : button('Activate', async () => {
+        const a = await choose(name, 'कब तक authority देनी है?', ['आज के लिए', 'तारीख तक', 'जब तक मैं बंद न करूँ', 'रद्द करें']);
+        if (!a || a === 'रद्द करें') return;
+        let until = a === 'आज के लिए' ? dayNow() : '';
+        if (a === 'तारीख तक') {
+          $('popDate').value = dayNow(); $('popDate').min = dayNow(); $('popDate').hidden = false;
+          const ok = await choose(name, 'आखिरी तारीख चुनें', ['ठीक है', 'रद्द करें']);
+          $('popDate').hidden = true;
+          until = $('popDate').value;
+          if (ok !== 'ठीक है' || !until || until < dayNow()) return say('कुछ नहीं बदला।');
+        }
+        await set(d, name, true, until);
+      }));
+      const unlink = button('Phone हटाएँ', () => set(d, '', false, '')); unlink.className = 'line';
+      box.append(unlink);
     });
-    btn.onclick = () => set(active !== 'YES'); keep.onclick = () => set(active === 'YES');
-    box.append(title, who, kind, date, btn, keep);
     return box;
   }));
+  if (free.length) $('devs').append(el('p', 'बिना नाम वाले phone: ' + free.map(d => d[1]).join(', ')));
 }
-$('inBtn').onclick = () => scan('IN');
-$('outBtn').onclick = () => scan('OUT');
+$('scanBtn').onclick = scan;
 $('adminBtn').onclick = () => run(async () => {
   pin = prompt('Admin PIN') || '';
   await admin({ action: 'checkPin' });
@@ -197,11 +249,12 @@ $('bgBtn').onclick = () => run(async () => {
   }
   const gray = grabBg(), e = edges(gray);
   if (bgScore(e, e) < BG_MIN) throw new Error('दीवार बहुत सादी या अंधेरी है। दोबारा रखें।');
-  save('bgShots', [...views(), gray]); refCache = null;
-  await setBack(false); say(`Angle ${views().length}/5 save हो गया ✓`);
+  await setBack(false);
+  await admin({ action: 'addWall', image: btoa(String.fromCharCode(...gray)) });
+  await refresh(); say(`Angle ${config.walls.length}/5 save हो गया ✓ (सब phones के लिए)`);
 });
 $('bgClear').onclick = () => run(async () => {
-  ['bgShots', 'bgRefs', 'bgRef'].forEach(k => localStorage.removeItem(k)); refCache = null; say('सब angle हट गए। नए save करें।');
+  await admin({ action: 'clearWall' }); await refresh(); say('सब angle हट गए। नए save करें।');
 });
 $('officeBtn').onclick = () => run(async () => {
   say('Office की location ले रहे हैं…');
@@ -224,6 +277,6 @@ $('leaveBtn').onclick = () => run(async () => {
     await Promise.all(['tinyFaceDetector', 'faceLandmark68Net', 'faceRecognitionNet'].map(n => faceapi.nets[n].loadFromUri(MODELS)));
     await openCamera('user');
     ready = true;
-    if (config) say('तैयार। In या Out दबाएँ।');
+    if (config) say('तैयार। Scan दबाएँ।');
   } catch (e) { say('Camera या face model नहीं खुला: ' + e.message); }
 })();

@@ -33,7 +33,7 @@ button{background:var(--g);color:#fff}button.out{background:var(--amber);border-
 <main>
 <div id="view"><div class="frame"><video id="cam" autoplay muted playsinline></video><i></i></div>
 <div id="msg" role="status">शुरू हो रहा है…</div></div>
-<div class="row" id="scanBtns"><button id="inBtn">आए (In)</button><button id="outBtn" class="out">गए (Out)</button></div>
+<div class="row"><button id="scanBtn">📷 Face Scan करें</button></div>
 <button id="adminBtn">Admin</button>
 <section id="admin" hidden>
   <h3>Office की दीवार</h3><button id="bgBtn">यह angle save करें (5 तक)</button><button id="bgClear" class="line">सब angle हटाएँ</button>
@@ -43,12 +43,12 @@ button{background:var(--g);color:#fff}button.out{background:var(--amber);border-
   <label><input type="checkbox" id="consent" style="width:auto"> लिखित सहमति ले ली है</label>
   <button id="enrollBtn">Face save करें</button>
   <h3>आज की छुट्टी</h3><select id="leaveName"></select><button id="leaveBtn">Leave लगाएँ</button>
-  <h3>Kiosk phones</h3><div id="devs"></div>
+  <h3>Office Staff</h3><div id="devs"></div>
   <button id="closeBtn">Admin बंद करें</button>
 </section>
 </main>
 <div id="pop" role="alertdialog" aria-labelledby="popTitle" hidden><div><h2 id="popTitle"></h2><p id="popText"></p>
-<input id="popReason" placeholder="जाने का कारण लिखें" maxlength="200"><button id="popOk">ठीक है</button><button id="popNo" class="line">रद्द करें</button></div></div>
+<input id="popDate" type="date" hidden><div id="popBtns"></div></div></div>
 <footer>Concept &amp; Design by Shaurya Mantri</footer>
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
